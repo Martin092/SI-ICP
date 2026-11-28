@@ -40,7 +40,9 @@ class ExperimentLogger:
                             "y->x": {...}
                         },
                         "data": {"x": [...], "y": [...], "noises": [...], "x_f": ..., "y_f": ...}
-                    }
+                    }, 
+                    
+                    ...
                 ]
             }
         ]
@@ -233,13 +235,11 @@ class Benchmark:
 
     @staticmethod
     def _run_direction(alg, expected_reject):
-        # ASSUMPTION: the first return value of alg.run() means "null was rejected".
-        # If it means the opposite, change this one line.
-        rejected_null, p_null, p_alt = alg.run()
+        accepted_null, p_null, p_alt = alg.run()
         return {
-            "rejected_null": bool(rejected_null),
+            "rejected_null": not bool(accepted_null),
             "expected_reject": expected_reject,
-            "correct": bool(rejected_null) == expected_reject,
+            "correct": not bool(accepted_null) == expected_reject,
             "p_null": p_null,
             "p_alt": p_alt,
             # fits are logged in the frame the test ran in (no inversion)
@@ -336,26 +336,26 @@ causal_model = LinearAdditiveModel(2, 0)
 interventional_distr = [Point(5)] * len(distr_noise)
 interventional_noise = [Point(0)] * len(distr_noise)
 
-ObservationalBenchmark(
-    distr,
-    distr_noise, 
-    causal_model,
-    NonLinearNoise,
-    name="non_gaussian_noise",
+# ObservationalBenchmark(
+#     distr,
+#     distr_noise, 
+#     causal_model,
+#     NonLinearNoise,
+#     name="non_gaussian_noise",
+#     trials=10
+# ).run_and_log()
+
+
+InterventionalBenchmark(
+    distr, 
+    distr_noise,
+    causal_model, 
+    SI_ICP, 
+    interventional_distr,
+    interventional_noise,
+    name="SI_ICP",
     trials=10
 ).run_and_log()
-
-
-# InterventionalBenchmark(
-#     distr, 
-#     distr_noise,
-#     causal_model, 
-#     SI_ICP, 
-#     interventional_distr,
-#     interventional_noise,
-#     name="SI_ICP",
-#     trials=1000
-# ).run_and_log()
 
 
 # InterventionalBenchmark(

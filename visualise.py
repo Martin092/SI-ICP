@@ -78,29 +78,40 @@ def fitted_parameter(model, name):
 def plot_regression(
         ax, 
         xs, ys, 
+        xf, yf,
         xy_slope, xy_intercept, 
         yx_slope, yx_intercept,
-        real_slope, real_intercept
+        real_slope, real_intercept, 
+        yx_direction
     ):
 
-    x_line = np.linspace(xs.min(), xs.max(), 200)
-    ax.scatter(xs, ys, s=10, alpha=0.4, color="gray", label="data")
+    pad_x = 0.05 * (xs.max() - xs.min() or 1.0)
+    minx = min(xf[0] if xf is not None else float('inf'), xs.min()) - pad_x
+    maxx = max(xf[0] if xf is not None else -float('inf'), xs.max()) + pad_x
+    x_line = np.linspace(minx, maxx, 200)
 
-    # x -> y model: y = a*x + b
-    ax.plot(x_line, xy_slope * x_line + xy_intercept, linewidth=2, label="x → y fit", linestyle="--")
+    ax.scatter(xs, ys, s=10, alpha=0.4, color="gray", label="data")
+    if xf is not None and yf is not None:
+        ax.scatter(xf, yf, s=30, color="red", label="intervention", marker="*", zorder=10)
+
+
+    label = "x->y" if not yx_direction else "y->x"
+    ax.plot(x_line, xy_slope * x_line + xy_intercept, linewidth=2, label=f"null fit ({label})", linestyle="--")
 
     ax.plot(x_line, real_slope * x_line + real_intercept, linewidth=2, label="real model")
 
     # y -> x model: x = c*y + d, inverted to y = (x - d) / c so it lives on the same axes
+    label = "x->y" if yx_direction else "y->x"
     if yx_slope != 0:
-        ax.plot(x_line, (x_line - yx_intercept) / yx_slope, linewidth=2, linestyle="--", label="y → x fit")
+        ax.plot(x_line, x_line * yx_slope + yx_intercept, linewidth=2, linestyle="--", label=f"alt fit ({label})")
     else:
         # slope 0 means x is constant, i.e. a vertical line at x = d
         ax.axvline(yx_intercept, linewidth=2, linestyle="--", label="y → x fit")
 
     # keep the view on the data, since steep inverted lines can blow up the y-range
     pad = 0.05 * (ys.max() - ys.min() or 1.0)
-    ax.set_ylim(ys.min() - pad, ys.max() + pad)
+    ax.set_ylim(min(ys.min(), yf[0] if yf is not None else float('inf')) - pad, max(yf[0] if yf is not None else -float('inf'), ys.max()) + pad)
+    ax.set_xlim(minx, maxx)
 
     ax.set_xlabel("x")
     ax.set_ylabel("y")
@@ -111,7 +122,7 @@ import numpy as np
 from scipy.stats import gaussian_kde, norm
 
 
-def plot_residuals(ax, xs, ys, slope, intercept, name, pval=None, color="tab:blue"):
+def plot_residuals(ax, xs, ys, slope, intercept, name, pval=None, color="tab:blue", kde=False):
     xs = np.asarray(xs).ravel()
     ys = np.asarray(ys).ravel()
     # sklearn's coef_ / intercept_ may be arrays, so reduce them to scalars
@@ -127,7 +138,7 @@ def plot_residuals(ax, xs, ys, slope, intercept, name, pval=None, color="tab:blu
     grid = np.linspace(residuals.min(), residuals.max(), 300)
 
     # smooth density estimate of the residuals
-    if residuals.std() > 0:
+    if residuals.std() > 0 and kde:
         ax.plot(grid, gaussian_kde(residuals)(grid),
                 color=color, linewidth=2, label="KDE")
 
@@ -152,10 +163,10 @@ def plot_residuals(ax, xs, ys, slope, intercept, name, pval=None, color="tab:blu
     ax.spines[["top", "right", "left"]].set_visible(False)
     ax.legend(frameon=False, fontsize=8)
 
-def plot_trial(xs, ys, xy_slope, xy_intercept, yx_slope, yx_intercept,
+def plot_trial(xs, ys, xf, yf, xy_slope, xy_intercept, yx_slope, yx_intercept,
                real_slope, real_intercept,
                p_null, p_alt,
-               output_folder, filename="trial.png"):
+               output_folder, kde, yx_direction, filename="trial.png"):
     xs = np.asarray(xs).ravel()
     ys = np.asarray(ys).ravel()
 
@@ -164,10 +175,10 @@ def plot_trial(xs, ys, xy_slope, xy_intercept, yx_slope, yx_intercept,
     yx_slope, yx_intercept = float(np.ravel(yx_slope)[0]), float(np.ravel(yx_intercept)[0])
 
     fig, ax = plt.subplots(nrows=2, ncols=2, figsize=(11, 11))
-    plot_regression(ax[0, 0], xs, ys, xy_slope, xy_intercept, yx_slope, yx_intercept, real_slope, real_intercept)
-    plot_residuals(ax[0, 1], xs, ys, real_slope, real_intercept, "Real residuals")
-    plot_residuals(ax[1, 0], xs, ys, xy_slope, xy_intercept, "null residuals", p_null)
-    plot_residuals(ax[1, 1], xs, ys, yx_slope, yx_intercept, "alt residuals", p_alt)
+    plot_regression(ax[0, 0], xs, ys, xf, yf, xy_slope, xy_intercept, yx_slope, yx_intercept, real_slope, real_intercept, yx_direction)
+    plot_residuals(ax[0, 1], xs, ys, real_slope, real_intercept, "Real residuals", kde=kde)
+    plot_residuals(ax[1, 0], xs, ys, xy_slope, xy_intercept, "null residuals", p_null, kde=kde)
+    plot_residuals(ax[1, 1], xs, ys, yx_slope, yx_intercept, "alt residuals", p_alt, kde=kde)
 
     output_folder = Path(output_folder)
     output_folder.mkdir(parents=True, exist_ok=True)
@@ -176,9 +187,19 @@ def plot_trial(xs, ys, xy_slope, xy_intercept, yx_slope, yx_intercept,
     plt.close(fig)  # avoids piling up open figures when called in a loop
     return path
 
+def model_params(model, yx_direction):
+    if yx_direction:
+        a = model["slope"]
+        b = model["intercept"]
+        a = np.asarray(a)
+        b = np.asarray(b)
+        return 1 / a, -b / a
+            
+    return model["slope"], model["intercept"]
 
-def visualise(log, folder, max_per_class=10):
+def visualise(log, folder, yx_direction, kde, max_per_class=10):
     folder = Path(folder)
+    
     output_root = folder / "plots"
     created = 0
 
@@ -196,7 +217,11 @@ def visualise(log, folder, max_per_class=10):
             if correct >= max_per_class and incorrect >= max_per_class:
                 break
 
-            if trial["correct"]:
+            result = trial["results"]["x->y"]
+            if yx_direction:
+                result = trial["results"]["y->x"]
+
+            if result["correct"]:
                 if correct >= max_per_class:
                     continue
                 correct += 1
@@ -207,18 +232,18 @@ def visualise(log, folder, max_per_class=10):
                 incorrect += 1
                 label = "incorrect"
 
-            models = trial["models"]
-            # if models["x_to_y"] is None or models["y_to_x"] is None:
-            #     continue  # plot_trial needs both fitted lines
+            null_slope, null_intercept = model_params(result["model_null"], yx_direction)
+            alt_slope, alt_intercept = model_params(result["model_alt"], not yx_direction)
 
             data = trial["data"]
             plot_trial(
                 data["x"], data["y"],
-                models["model_null"]["slope"], models["model_null"]["intercept"],
-                models["model_alt"]["slope"], models["model_alt"]["intercept"],
+                data.get("x_f"), data.get("y_f"),
+                null_slope, null_intercept,
+                alt_slope, alt_intercept,
                 real_slope, real_intercept,
-                trial["p_null"], trial["p_alt"],
-                setting_folder,
+                result["p_null"], result["p_alt"],
+                setting_folder, kde, yx_direction,
                 filename=f"{label}_trial_{trial['trial']}.png",
             )
             created += 1
@@ -308,14 +333,26 @@ def main():
         nargs="*",
         help="Folder names under results/, or paths to result folders or log.json files",
     )
+    parser.add_argument(
+        "--alt_correct",
+        action="store_true",
+        help="Visualize the algorithm in the setting where the alternative hypothesis is correct. The null has to be rejected in order for the correct causal order to be discovered.",
+    )
+    parser.add_argument(
+        "--kde",
+        action="store_true",
+        help="Plot the distributions of the residuals using kernel density estimation (KDE).",
+    )
     args = parser.parse_args()
 
     folders = args.folders
     for folder in folders:
         log, folder_path = read_log(folder)
-        
-        # visualise(log, folder_path)
-
+        if args.alt_correct:
+            folder += "_alt_correct"
+        else:
+            folder += "_null_correct"
+        visualise(log, folder, args.alt_correct, args.kde)
         summarise_log(log, folder_path)
     # plot_algorithm_comparison(Path("results"))
 
