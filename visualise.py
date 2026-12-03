@@ -8,6 +8,7 @@ import matplotlib
 matplotlib.use("Agg")
 import matplotlib.pyplot as plt
 import numpy as np
+from scipy.stats import gaussian_kde, f
 
 
 
@@ -92,7 +93,7 @@ def plot_regression(
 
     ax.scatter(xs, ys, s=10, alpha=0.4, color="gray", label="data")
     if xf is not None and yf is not None:
-        ax.scatter(xf, yf, s=30, color="red", label="intervention", marker="*", zorder=10)
+        ax.scatter(xf, yf, s=40, color="red", label="intervention", marker="*", zorder=10)
 
 
     label = "x->y" if not yx_direction else "y->x"
@@ -118,22 +119,28 @@ def plot_regression(
     ax.legend()
 
 
-import numpy as np
-from scipy.stats import gaussian_kde, norm
 
-
-def plot_residuals(ax, xs, ys, slope, intercept, name, pval=None, color="tab:blue", kde=False):
+def plot_residuals(ax, xs, ys, xf, yf, slope, intercept, name, pval=None, color="tab:blue", kde=False):
     xs = np.asarray(xs).ravel()
     ys = np.asarray(ys).ravel()
     # sklearn's coef_ / intercept_ may be arrays, so reduce them to scalars
     slope = float(np.ravel(slope)[0])
     intercept = float(np.ravel(intercept)[0])
 
-    residuals = (slope * xs + intercept - ys)
+    residuals = (slope * xs + intercept - ys) ** 2
 
     # histogram normalized so its area is 1, i.e. an empirical density
     ax.hist(residuals, bins="auto", density=True,
             color=color, alpha=0.35, edgecolor="white", linewidth=0.5)
+
+    if xf and yf:
+        xf = xf[0]
+        yf = yf[0] 
+
+        y_est = slope * xf + intercept
+        residual_f =  (y_est - yf)**2
+        # ax.scatter([residual_f], [0.05], color="red", s=40, marker="*")
+        ax.vlines(residual_f, ymin=0, ymax=1, color="red", linestyle="--", label="faulty residual")
 
     grid = np.linspace(residuals.min(), residuals.max(), 300)
 
@@ -150,7 +157,7 @@ def plot_residuals(ax, xs, ys, slope, intercept, name, pval=None, color="tab:blu
         r'$\mu=%.2f$' % (mu, ),
         r'$\sigma=%.2f$' % (sigma, )))
 
-    if pval:
+    if pval is not None:
         textstr += "\n" + r"p-value=%.3f" % (pval, )
 
     ax.text(0.05, 0.95, textstr, transform=ax.transAxes, fontsize=14,
@@ -174,11 +181,11 @@ def plot_trial(xs, ys, xf, yf, xy_slope, xy_intercept, yx_slope, yx_intercept,
     xy_slope, xy_intercept = float(np.ravel(xy_slope)[0]), float(np.ravel(xy_intercept)[0])
     yx_slope, yx_intercept = float(np.ravel(yx_slope)[0]), float(np.ravel(yx_intercept)[0])
 
-    fig, ax = plt.subplots(nrows=2, ncols=2, figsize=(11, 11))
+    fig, ax = plt.subplots(nrows=3, ncols=2, figsize=(11, 15))
     plot_regression(ax[0, 0], xs, ys, xf, yf, xy_slope, xy_intercept, yx_slope, yx_intercept, real_slope, real_intercept, yx_direction)
-    plot_residuals(ax[0, 1], xs, ys, real_slope, real_intercept, "Real residuals", kde=kde)
-    plot_residuals(ax[1, 0], xs, ys, xy_slope, xy_intercept, "null residuals", p_null, kde=kde)
-    plot_residuals(ax[1, 1], xs, ys, yx_slope, yx_intercept, "alt residuals", p_alt, kde=kde)
+    plot_residuals(ax[0, 1], xs, ys, xf, yf, real_slope, real_intercept, "Real residuals", kde=kde)
+    plot_residuals(ax[1, 0], xs, ys, xf, yf, xy_slope, xy_intercept, "null is X->Y", p_null, kde=kde)
+    plot_residuals(ax[1, 1], xs, ys, xf, yf, yx_slope, yx_intercept, "null is Y->X", p_alt, kde=kde)
 
     output_folder = Path(output_folder)
     output_folder.mkdir(parents=True, exist_ok=True)
@@ -200,7 +207,7 @@ def model_params(model, yx_direction):
 def visualise(log, folder, yx_direction, kde, max_per_class=10):
     folder = Path(folder)
     
-    output_root = folder / "plots"
+    output_root = "plots" / folder / "plots"
     created = 0
 
     real_slope = log["meta"]["causal_model"]["slope"]
@@ -233,7 +240,12 @@ def visualise(log, folder, yx_direction, kde, max_per_class=10):
                 label = "incorrect"
 
             null_slope, null_intercept = model_params(result["model_null"], yx_direction)
-            alt_slope, alt_intercept = model_params(result["model_alt"], not yx_direction)
+
+            one_direction = result["model_alt"] is None
+            if one_direction:
+                alt_slope, alt_intercept = None, None
+            else:
+                alt_slope, alt_intercept = model_params(result["model_alt"], not yx_direction)
 
             data = trial["data"]
             plot_trial(
@@ -253,62 +265,96 @@ def visualise(log, folder, yx_direction, kde, max_per_class=10):
             
 
 
-def plot_algorithm_comparison(results_root):
-    results_root = Path(results_root)
-    algorithms = {}
+def setting_key(setting):
+    return (setting["x_distribution"], setting["noise_distribution"])
 
-    for log_path in sorted(results_root.glob("*/log.json")):
-        with log_path.open("r", encoding="utf-8") as log_file:
-            log = json.load(log_file)
+DIRECTIONS = ["x->y", "y->x"]
 
-        trials = log.get("trials", {})
-        if not isinstance(trials, dict):
-            continue
+def plot_success(summaries, output_path=None, show_errorbars=True, annotate=None):
+    """
+    summaries: list of loaded summary dicts (one per algorithm, named by meta.name).
+    Settings are matched across algorithms by (x_distribution, noise_distribution),
+    not by index, so the algorithms don't need identical setting orderings.
+    """
+    names = [s["meta"]["name"] for s in summaries]
 
-        algorithm_results = {}
-        for key, value in trials.items():
-            distribution_name = re.sub(r"\s+sucess$", "", str(key))
-            algorithm_results[distribution_name] = float(value)
+    # union of settings, in order of first appearance
+    keys = []
+    for s in summaries:
+        for st in s["settings"]:
+            k = setting_key(st)
+            if k not in keys:
+                keys.append(k)
 
-        if algorithm_results:
-            algorithms[log_path.parent.name] = algorithm_results
+    n_alg, n_set = len(summaries), len(keys)
+    if annotate is None:
+        annotate = n_alg * n_set <= 30  # only print values when it stays readable
 
-    if not algorithms:
-        print("No trial results found to compare")
-        return
+    # per algorithm / direction / setting: success rate and standard error
+    rate = np.full((n_alg, len(DIRECTIONS), n_set), np.nan)
+    sem = np.full_like(rate, np.nan)
+    for a, s in enumerate(summaries):
+        for st in s["settings"]:
+            j = keys.index(setting_key(st))
+            n = st.get("n_trials", s["meta"].get("trials", 1))
+            for d, direction in enumerate(DIRECTIONS):
+                rate[a, d, j] = st["success_rate"][direction]
+                var = st["results"][direction]["correct"]["var"]
+                sem[a, d, j] = np.sqrt(var / n)
 
-    json_output_path = results_root / "algorithm_comparison.json"
-    with json_output_path.open("w", encoding="utf-8") as json_file:
-        json.dump(algorithms, json_file, indent=2)
-        json_file.write("\n")
-    print(f"Created extracted trial results at {json_output_path}")
+    fig, axes = plt.subplots(
+        nrows=len(DIRECTIONS), ncols=1, sharex=True, sharey=True,
+        figsize=(max(8, 1.8 * n_set + 2), 8),
+    )
 
-    distribution_names = sorted({name for values in algorithms.values() for name in values})
-    algorithm_names = sorted(algorithms)
+    width = 0.8 / n_alg
+    x = np.arange(n_set)
+    colors = plt.get_cmap("tab10")(np.arange(n_alg))
 
-    fig, ax = plt.subplots(figsize=(11, 7))
-    x = np.arange(len(distribution_names))
-    width = 0.8 / len(algorithm_names)
+    for d, (ax, direction) in enumerate(zip(axes, DIRECTIONS)):
+        for a in range(n_alg):
+            offset = (a - (n_alg - 1) / 2) * width
+            bars = ax.bar(
+                x + offset, rate[a, d], width * 0.92,
+                yerr=sem[a, d] if show_errorbars else None,
+                capsize=3, color=colors[a], label=names[a],
+                edgecolor="white", linewidth=0.5,
+                error_kw=dict(elinewidth=1, alpha=0.7),
+            )
+            if annotate:
+                for bar, v in zip(bars, rate[a, d]):
+                    if not np.isnan(v):
+                        ax.annotate(
+                            f"{v:.0%}", (bar.get_x() + bar.get_width() / 2, v),
+                            xytext=(0, 4 if not show_errorbars else 8),
+                            textcoords="offset points",
+                            ha="center", va="bottom", fontsize=8,
+                        )
 
-    for index, algorithm_name in enumerate(algorithm_names):
-        scores = [algorithms[algorithm_name].get(name, 0.0) for name in distribution_names]
-        offset = (index - (len(algorithm_names) - 1) / 2) * width
-        ax.bar(x + offset, scores, width, label=algorithm_name)
+        ax.set_title(f"Direction: {direction}", loc="left", fontsize=12, fontweight="bold")
+        ax.set_ylabel("success rate")
+        ax.set_ylim(0, 1.15)
+        ax.set_yticks(np.linspace(0, 1, 6))
+        ax.yaxis.grid(True, alpha=0.3)
+        ax.set_axisbelow(True)
+        ax.spines[["top", "right"]].set_visible(False)
 
-    ax.set_xlabel("Distribution")
-    ax.set_ylabel("Success rate")
-    ax.set_title("Algorithm comparison")
-    ax.set_xticks(x)
-    ax.set_xticklabels(distribution_names, rotation=30, ha="right")
-    ax.set_ylim(0, 1.05)
-    ax.grid(True, axis="y", alpha=0.25)
-    ax.legend(title="Algorithm")
-    fig.tight_layout()
+    axes[-1].set_xticks(x)
+    axes[-1].set_xticklabels(
+        [f"X: {xd}\nN: {nd}" for xd, nd in keys], fontsize=9
+    )
+    axes[-1].set_xlabel("setting (X distribution / noise distribution)")
 
-    output_path = results_root / "algorithm_comparison.png"
-    fig.savefig(output_path, dpi=150)
-    plt.close(fig)
-    print(f"Created algorithm comparison bar diagram at {output_path}")
+    handles, labels = axes[0].get_legend_handles_labels()
+    fig.legend(handles, labels, loc="upper center", ncol=min(n_alg, 5),
+               frameon=False, bbox_to_anchor=(0.5, 1.0))
+    fig.tight_layout(rect=(0, 0, 1, 0.95))
+
+    if output_path is not None:
+        output_path = Path(output_path)
+        output_path.parent.mkdir(parents=True, exist_ok=True)
+        fig.savefig(output_path, dpi=150, bbox_inches="tight")
+    return fig
 
 def read_log(folder):
     folder_path = Path(folder)
@@ -343,8 +389,14 @@ def main():
         action="store_true",
         help="Plot the distributions of the residuals using kernel density estimation (KDE).",
     )
+    parser.add_argument(
+        "--compare",
+        action="store_true",
+        help="Compare all of the algorithms given as parameters. Note that if this is set to true, the other visualisations are not performed",
+    )
     args = parser.parse_args()
-
+    
+    summaries = []
     folders = args.folders
     for folder in folders:
         log, folder_path = read_log(folder)
@@ -352,9 +404,16 @@ def main():
             folder += "_alt_correct"
         else:
             folder += "_null_correct"
-        visualise(log, folder, args.alt_correct, args.kde)
-        summarise_log(log, folder_path)
-    # plot_algorithm_comparison(Path("results"))
+
+        if not args.compare:
+            visualise(log, folder, args.alt_correct, args.kde)
+
+        summary = summarise_log(log, folder_path)
+
+        summaries.append(summary)
+
+    if args.compare:
+        plot_success(summaries, output_path="comparison.png")
 
 
 if __name__ == "__main__":

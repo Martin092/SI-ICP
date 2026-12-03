@@ -4,7 +4,7 @@ from pathlib import Path
 import numpy as np
 # from baselines import non_linear_noise, M_ICP, M_ICP_gaussian
 
-from baselines import NonLinearNoise, SI_ICP, SI_ICP_Gaussian_Residuals, SI_ICP_Gaussian_Residuals_Fraction
+from baselines import NonLinearNoise, SI_ICP, SI_ICP_F_Test
 
 class ExperimentLogger:
     '''
@@ -103,8 +103,16 @@ class Noise():
     def __init__(self):
         self.name = "UNNAMED NOISE DISTRIBUTION_" + str(np.random.rand())
 
-    def sample(self, size):
-        pass
+        self.last_sample = None
+
+    def _sample(self, size):
+        pass 
+
+    def sample(self, size=1):
+        s = self._sample(size) 
+        self.last_sample = s 
+
+        return s
 
 class UniformNoise(Noise):
     def __init__(self, a, b):
@@ -114,7 +122,7 @@ class UniformNoise(Noise):
         self.a = a 
         self.b = b 
 
-    def sample(self, size=1):
+    def _sample(self, size=1):
         return np.random.uniform(self.a, self.b, size=size)
 
 class TDistr(Noise):
@@ -124,7 +132,7 @@ class TDistr(Noise):
         self.name = f"T({dof})"
         self.dof = dof 
 
-    def sample(self, size=1):
+    def _sample(self, size=1):
         return np.random.standard_t(self.dof, size=size)
 
 class Normal(Noise):
@@ -135,7 +143,7 @@ class Normal(Noise):
         self.mu = mu 
         self.var = var  
 
-    def sample(self, size=1):
+    def _sample(self, size=1):
         return np.random.normal(self.mu, self.var, size=size)
 
 class Point(Noise):
@@ -145,8 +153,27 @@ class Point(Noise):
         self.name = f"Point({x})"
         self.x = x 
 
-    def sample(self, size=1):
+    def _sample(self, size=1):
         return np.ones(size) * self.x
+
+class DependentNormal(Noise):
+    def __init__(self, mean_noise, var, multiplier=0.1):
+        super().__init__()  
+
+        self.name = f"Normal({multiplier}*{mean_noise.name}, {var})"
+
+        self.mean_noise = mean_noise
+        self.var = var
+        self.mult = multiplier
+
+    def _sample(self, size):
+        mean = self.mean_noise.last_sample
+        if mean is None:
+            raise Exception("No previous sample found for the dependancy of the noise")
+
+        return np.random.normal(self.mult * mean, self.var, size=size)
+
+
 
 
 class LinearAdditiveModel():
@@ -314,26 +341,20 @@ class InterventionalBenchmark(Benchmark):
 
 
 distr = [
-    UniformNoise(-1, 1),
-    TDistr(3),
-    TDistr(3),
-    TDistr(10),
+    Normal(0, 1),
     Normal(0, 1),
 ]
 
 distr_noise = [
-    UniformNoise(-1, 1),
-    UniformNoise(0, 1),
-    TDistr(3),
-    TDistr(10),
-    Normal(0, 1)
+    Normal(0, 1),
+    Normal(0, 0.1),
 ]
 
 causal_model = LinearAdditiveModel(2, 0)
 
 
 
-interventional_distr = [Point(5)] * len(distr_noise)
+interventional_distr = [Point(6)] * len(distr_noise)
 interventional_noise = [Point(0)] * len(distr_noise)
 
 # ObservationalBenchmark(
@@ -341,43 +362,32 @@ interventional_noise = [Point(0)] * len(distr_noise)
 #     distr_noise, 
 #     causal_model,
 #     NonLinearNoise,
-#     name="non_gaussian_noise",
-#     trials=10
+#     name="non_gaussian_noise_dependent",
+#     trials=1000
 # ).run_and_log()
 
+
+# InterventionalBenchmark(
+#     distr, 
+#     distr_noise,
+#     causal_model, 
+#     SI_ICP, 
+#     interventional_distr,
+#     distr_noise,
+#     name="SI_ICP",
+#     trials=1000
+# ).run_and_log()
 
 InterventionalBenchmark(
     distr, 
     distr_noise,
     causal_model, 
-    SI_ICP, 
+    SI_ICP_F_Test, 
     interventional_distr,
-    interventional_noise,
-    name="SI_ICP",
-    trials=10
+    distr_noise,
+    name="F_TEST",
+    trials=1000
 ).run_and_log()
 
-
-# InterventionalBenchmark(
-#     distr, 
-#     distr_noise,
-#     causal_model, 
-#     SI_ICP_Gaussian_Residuals, 
-#     interventional_distr,
-#     interventional_noise,
-#     name="SI_ICP_GAUSSIAN",
-#     trials=1000
-# ).run_and_log()
-
-# InterventionalBenchmark(
-#     distr, 
-#     distr_noise,
-#     causal_model, 
-#     SI_ICP_Gaussian_Residuals_Fraction, 
-#     interventional_distr,
-#     interventional_noise,
-#     name="SI_ICP_F_TEST",
-#     trials=1000
-# ).run_and_log()
 
 

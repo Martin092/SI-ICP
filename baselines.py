@@ -33,6 +33,7 @@ class CausalDiscoveryObservational:
         self.significance_level = significance_level
 
         self.name = "No Name"
+        self.both_directions = True
 
     def run():
         pass 
@@ -59,10 +60,13 @@ class NonLinearNoise(CausalDiscoveryObservational):
         res_x_to_y = model_null.predict(X) - Y
         res_y_to_x = model_alt.predict(Y) - X  
     
-        stat, pval_x_to_y = Hsic().test(res_x_to_y, X)
-        stat, pval_y_to_x = Hsic().test(res_y_to_x, Y)
+        stat, pval_null = Hsic().test(res_x_to_y, X)
+        stat, pval_alt = Hsic().test(res_y_to_x, Y)
 
-        return pval_x_to_y > pval_y_to_x, pval_x_to_y, pval_y_to_x
+        if pval_null == 0 and pval_alt == 0:
+            return False, pval_null, pval_alt
+        
+        return pval_null > pval_alt, pval_null, pval_alt
 
 
 class CausalDiscoveryInterventional(CausalDiscoveryObservational):
@@ -106,65 +110,34 @@ class SI_ICP(CausalDiscoveryInterventional):
         pval_null = self._one_direction(x_to_y=True)
         pval_alt = self._one_direction(x_to_y=False)
     
+        if pval_null == 0 and pval_alt == 0:
+            return False, pval_null, pval_alt
+        
         return pval_null > pval_alt, pval_null, pval_alt
 
-class SI_ICP_Gaussian_Residuals(CausalDiscoveryInterventional):
-    def __init__(self, X, Y, faulty_x, faulty_y, significance_level=0.1):
-        super().__init__(X, Y, faulty_x, faulty_y, significance_level) 
-
-    def _one_direction(self, x_to_y):
-        X = self.X 
-        Y = self.Y 
-        faulty_x = self.faulty_x 
-        faulty_y = self.faulty_y
-        if not x_to_y:
-            X = self.Y
-            Y = self.X
-            faulty_x = self.faulty_y
-            faulty_y = self.faulty_x
-
-        model=LinearRegression() 
-        model.fit(X, Y) # We fit the model in the correct direction X->Y
-        residuals_normal=(Y-model.predict(X))
-
-        mean = residuals_normal.mean()
-        var = residuals_normal.var()
-
-        faulty_residual = (faulty_y - model.predict(faulty_x.reshape(1, -1)) )
-
-        pval = normal_pdf(faulty_residual.flatten()[0], mean, var)
-
-        if x_to_y:
-            self.model_null = model 
-        else: 
-            self.model_alt = model
-
-        return pval
-
-    def run(self):
-        pval_null = self._one_direction(x_to_y=True)
-        pval_alt = self._one_direction(x_to_y=False)
-
-
-        return pval_null > pval_alt, pval_null, pval_alt
     
 
-class SI_ICP_Gaussian_Residuals_Fraction(CausalDiscoveryInterventional):
+class SI_ICP_F_Test(CausalDiscoveryInterventional):
     def __init__(self, X, Y, faulty_x, faulty_y, significance_level=0.1):
         super().__init__(X, Y, faulty_x, faulty_y, significance_level) 
+        self.both_directions = False
 
-    def run(self):
+    def _one_direction(self, X, Y, xf, yf):
         model=LinearRegression() 
-        model.fit(self.X, self.Y) # We fit the model in the correct direction X->Y
-        residuals_normal=(self.Y-model.predict(self.X))**2
+        model.fit(X, Y) # We fit the model in the correct direction X->Y
+        residuals_normal=(Y-model.predict(X))**2
 
-        faulty_residual = (self.faulty_y - model.predict(self.faulty_x.reshape(1, -1))) ** 2
-
-        self.model_x_to_y = model 
+        faulty_residual = (yf - model.predict(xf.reshape(1, -1))) ** 2
 
         statistic = faulty_residual / residuals_normal.mean() 
         statistic = statistic.flatten()[0]
 
         p_value = f.sf(statistic, 1, len(residuals_normal))
 
-        return p_value > self.significance_level, p_value, -1
+        return p_value, model
+
+    def run(self):
+        p_value, self.model_null = self._one_direction(self.X, self.Y, self.faulty_x, self.faulty_y)
+        p_value_alt, self.model_alt =  self._one_direction(self.Y, self.X, self.faulty_y, self.faulty_x)
+
+        return p_value > self.significance_level, p_value, p_value_alt
