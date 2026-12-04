@@ -120,27 +120,17 @@ def plot_regression(
 
 
 
-def plot_residuals(ax, xs, ys, xf, yf, slope, intercept, name, pval=None, color="tab:blue", kde=False):
-    xs = np.asarray(xs).ravel()
-    ys = np.asarray(ys).ravel()
-    # sklearn's coef_ / intercept_ may be arrays, so reduce them to scalars
-    slope = float(np.ravel(slope)[0])
-    intercept = float(np.ravel(intercept)[0])
-
-    residuals = (slope * xs + intercept - ys) ** 2
+def plot_residuals(ax, residuals, residual_f, xf, yf, name, pval=None, color="tab:blue", kde=False):
 
     # histogram normalized so its area is 1, i.e. an empirical density
-    ax.hist(residuals, bins="auto", density=True,
+    counts, bins, _ = ax.hist(residuals, bins="auto", density=True,
             color=color, alpha=0.35, edgecolor="white", linewidth=0.5)
 
-    if xf and yf:
-        xf = xf[0]
-        yf = yf[0] 
+    y_top = counts.max()
 
-        y_est = slope * xf + intercept
-        residual_f =  (y_est - yf)**2
+    if xf and yf:
         # ax.scatter([residual_f], [0.05], color="red", s=40, marker="*")
-        ax.vlines(residual_f, ymin=0, ymax=1, color="red", linestyle="--", label="faulty residual")
+        ax.vlines(residual_f, ymin=0, ymax=y_top, color="red", linestyle="--", label="faulty residual")
 
     grid = np.linspace(residuals.min(), residuals.max(), 300)
 
@@ -160,20 +150,63 @@ def plot_residuals(ax, xs, ys, xf, yf, slope, intercept, name, pval=None, color=
     if pval is not None:
         textstr += "\n" + r"p-value=%.3f" % (pval, )
 
-    ax.text(0.05, 0.95, textstr, transform=ax.transAxes, fontsize=14,
+    ax.text(0.1, 0.95, textstr, transform=ax.transAxes, fontsize=14,
         verticalalignment='top')
 
-    ax.set_title(name, fontsize=11)
+    ax.set_ylim(0, y_top * 1.15)
+
+    ax.set_title(name, fontsize=15)
     ax.set_xlabel("residual")
     ax.set_ylabel("density")
     ax.set_yticks([])  # absolute density values rarely matter here
     ax.spines[["top", "right", "left"]].set_visible(False)
-    ax.legend(frameon=False, fontsize=8)
+    ax.legend(frameon=False, fontsize=12)
+
+def plot_f_dist(ax, residuals, residual_f, name, alpha=0.05):
+    statistic = residual_f / residuals.mean()
+    crit_value = f.ppf(q=1-alpha, dfn=1, dfd=len(residuals))
+
+    dfn, dfd = 1, len(residuals)
+
+    x_max = max(statistic, crit_value) * 1.3
+    grid = np.linspace(1e-3, x_max, 500)
+    ys = f.pdf(grid, dfn, dfd)
+
+    ax.plot(grid, ys,
+            color="tab:orange", linewidth=2,
+            label=f"F({dfn}, {dfd})")
+
+    reject = grid >= crit_value
+    ax.fill_between(grid[reject], 0, ys[reject], color="tab:red", alpha=0.25)
+
+    # axvline spans the full axes height, so it doesn't depend on the pdf scale
+    ax.axvline(statistic, color="blue", linestyle="--", label="test statistic")
+    ax.axvline(crit_value, color="red", linestyle="--", label=f"critical value ({alpha})")
+
+    ax.set_xlim(0, x_max)
+    ax.set_ylim(0, f.pdf(0.1, dfn, dfd) * 1.1)
+
+    ax.set_title(name, fontsize=15)
+    ax.set_xlabel("residual")
+    ax.set_ylabel("density")
+    ax.set_yticks([])  # absolute density values rarely matter here
+    ax.spines[["top", "right", "left"]].set_visible(False)
+    ax.legend(frameon=False, fontsize=12)
+
+    
+def compute_residuals(xs, ys, xf, yf, slope, intercept):
+    residuals = (slope * xs + intercept - ys) ** 2
+    if xf and yf:
+        xf = xf[0]
+        yf = yf[0]
+        residual_f = (slope * xf + intercept - yf) ** 2
+
+    return residuals, residual_f
 
 def plot_trial(xs, ys, xf, yf, xy_slope, xy_intercept, yx_slope, yx_intercept,
                real_slope, real_intercept,
                p_null, p_alt,
-               output_folder, kde, yx_direction, filename="trial.png"):
+               output_folder, kde, yx_direction, significance_level, filename="trial.png"):
     xs = np.asarray(xs).ravel()
     ys = np.asarray(ys).ravel()
 
@@ -181,11 +214,19 @@ def plot_trial(xs, ys, xf, yf, xy_slope, xy_intercept, yx_slope, yx_intercept,
     xy_slope, xy_intercept = float(np.ravel(xy_slope)[0]), float(np.ravel(xy_intercept)[0])
     yx_slope, yx_intercept = float(np.ravel(yx_slope)[0]), float(np.ravel(yx_intercept)[0])
 
-    fig, ax = plt.subplots(nrows=3, ncols=2, figsize=(11, 15))
+    fig, ax = plt.subplots(nrows=3, ncols=2, figsize=(11, 16))
     plot_regression(ax[0, 0], xs, ys, xf, yf, xy_slope, xy_intercept, yx_slope, yx_intercept, real_slope, real_intercept, yx_direction)
-    plot_residuals(ax[0, 1], xs, ys, xf, yf, real_slope, real_intercept, "Real residuals", kde=kde)
-    plot_residuals(ax[1, 0], xs, ys, xf, yf, xy_slope, xy_intercept, "null is X->Y", p_null, kde=kde)
-    plot_residuals(ax[1, 1], xs, ys, xf, yf, yx_slope, yx_intercept, "null is Y->X", p_alt, kde=kde)
+
+    residuals_real, residuals_faulty_real = compute_residuals(xs, ys, xf, yf, real_slope, real_intercept)
+    plot_residuals(ax[0, 1], residuals_real, residuals_faulty_real, xf, yf, "Real residuals", kde=kde)
+
+    residuals_xy, residuals_faulty_xy = compute_residuals(xs, ys, xf, yf, xy_slope, xy_intercept)
+    plot_residuals(ax[1, 0], residuals_xy, residuals_faulty_xy, xf, yf, "null is X->Y", p_null, kde=kde)
+    plot_f_dist(ax[2, 0], residuals_xy, residuals_faulty_xy, "F-dist under X->Y", alpha=significance_level)
+
+    residuals_yx, residuals_faulty_yx = compute_residuals(xs, ys, xf, yf, yx_slope, yx_intercept)
+    plot_residuals(ax[1, 1], residuals_yx, residuals_faulty_yx, xf, yf, "null is Y->X", p_alt, kde=kde)
+    plot_f_dist(ax[2, 1], residuals_yx, residuals_faulty_yx, "F-dist under Y->X", alpha=significance_level)
 
     output_folder = Path(output_folder)
     output_folder.mkdir(parents=True, exist_ok=True)
@@ -212,6 +253,7 @@ def visualise(log, folder, yx_direction, kde, max_per_class=10):
 
     real_slope = log["meta"]["causal_model"]["slope"]
     real_intercept = log["meta"]["causal_model"]["intercept"]
+    significance_level = log["meta"]["significance_level"]
 
     for setting in log["settings"]:
         setting_name = f"{setting['x_distribution']}_{setting['noise_distribution']}"
@@ -255,7 +297,7 @@ def visualise(log, folder, yx_direction, kde, max_per_class=10):
                 alt_slope, alt_intercept,
                 real_slope, real_intercept,
                 result["p_null"], result["p_alt"],
-                setting_folder, kde, yx_direction,
+                setting_folder, kde, yx_direction, significance_level,
                 filename=f"{label}_trial_{trial['trial']}.png",
             )
             created += 1

@@ -4,7 +4,7 @@ from pathlib import Path
 import numpy as np
 # from baselines import non_linear_noise, M_ICP, M_ICP_gaussian
 
-from baselines import NonLinearNoise, SI_ICP, SI_ICP_F_Test
+from baselines import NonLinearNoise, SI_ICP, SI_ICP_F_Test, SI_ICP_F_Test_Weighted_Residual
 
 class ExperimentLogger:
     '''
@@ -203,7 +203,8 @@ class Benchmark:
             method, 
             size=(100, 1), 
             trials=10,
-            name = np.random.rand()
+            name = np.random.rand(),
+            level=0.05
     ):
 
         self.x_distributions = x_distributions
@@ -215,6 +216,7 @@ class Benchmark:
 
         self.benchmark_id = None
         self.name = str(name)
+        self.significance_level = level
 
         self.log = dict() 
         self.log["causal_model"] = self.causal_model.json()
@@ -246,11 +248,11 @@ class Benchmark:
                     x_f, y_f = self._interventional_samples(i)
                     record["x_f"], record["y_f"] = x_f, y_f
 
-                    alg_yx = self.method(ys, xs, y_f, x_f)
-                    alg_xy = self.method(xs, ys, x_f, y_f)
+                    alg_yx = self.method(ys, xs, y_f, x_f, significance_level=self.significance_level)
+                    alg_xy = self.method(xs, ys, x_f, y_f, significance_level=self.significance_level)
                 elif self.benchmark_id == "observational":
-                    alg_yx = self.method(ys, xs)
-                    alg_xy = self.method(xs, ys)
+                    alg_yx = self.method(ys, xs, significance_level=self.significance_level)
+                    alg_xy = self.method(xs, ys, significance_level=self.significance_level)
                 else:
                     raise ValueError(f"Unknown benchmark_id: {self.benchmark_id}")
 
@@ -286,6 +288,7 @@ class Benchmark:
             "benchmark": self.benchmark_id,
             "trials": self.trials,
             "size": self.size,
+            "significance_level": self.significance_level,
             "causal_model": {
                 "name": self.causal_model.name,
                 "slope": self.causal_model.slope,
@@ -378,6 +381,23 @@ interventional_noise = [Point(0)] * len(distr_noise)
 #     trials=1000
 # ).run_and_log()
 
+# InterventionalBenchmark(
+#     distr, 
+#     distr_noise,
+#     causal_model, 
+#     SI_ICP_F_Test, 
+#     interventional_distr,
+#     distr_noise,
+#     name="F_TEST",
+#     trials=1000
+# ).run_and_log()
+
+
+interventional_distr = [Point(30)] * len(distr_noise)
+distr_noise = [
+    Normal(0, 10),
+    Normal(0, 0.1),
+]
 InterventionalBenchmark(
     distr, 
     distr_noise,
@@ -385,7 +405,18 @@ InterventionalBenchmark(
     SI_ICP_F_Test, 
     interventional_distr,
     distr_noise,
-    name="F_TEST",
+    name="F_TEST_OOD",
+    trials=1000
+).run_and_log()
+
+InterventionalBenchmark(
+    distr, 
+    distr_noise,
+    causal_model, 
+    SI_ICP_F_Test_Weighted_Residual, 
+    interventional_distr,
+    distr_noise,
+    name="F_TEST_OOD_weighted",
     trials=1000
 ).run_and_log()
 

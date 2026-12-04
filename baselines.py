@@ -23,7 +23,7 @@ def sample_in_distribution_test(ref, x, alpha=0.05):
 
 
 class CausalDiscoveryObservational:
-    def __init__(self, X, Y, significance_level=0.1):
+    def __init__(self, X, Y, significance_level=0.05):
         self.X = X 
         self.Y = Y
 
@@ -39,7 +39,7 @@ class CausalDiscoveryObservational:
         pass 
 
 class NonLinearNoise(CausalDiscoveryObservational):
-    def __init__(self, X, Y, significance_level=0.1):
+    def __init__(self, X, Y, significance_level=0.05):
         super().__init__(X, Y, significance_level)
         
         self.name = "Non-Linear Noise"
@@ -70,14 +70,14 @@ class NonLinearNoise(CausalDiscoveryObservational):
 
 
 class CausalDiscoveryInterventional(CausalDiscoveryObservational):
-    def __init__(self, X, Y, faulty_x, faulty_y, significance_level=0.1):
+    def __init__(self, X, Y, faulty_x, faulty_y, significance_level=0.05):
         super().__init__(X, Y, significance_level)
 
         self.faulty_x = faulty_x 
         self.faulty_y = faulty_y     
 
 class SI_ICP(CausalDiscoveryInterventional):
-    def __init__(self, X, Y, faulty_x, faulty_y, significance_level=0.1):
+    def __init__(self, X, Y, faulty_x, faulty_y, significance_level=0.05):
         super().__init__(X, Y, faulty_x, faulty_y, significance_level)   
 
     def _one_direction(self, x_to_y):
@@ -118,7 +118,7 @@ class SI_ICP(CausalDiscoveryInterventional):
     
 
 class SI_ICP_F_Test(CausalDiscoveryInterventional):
-    def __init__(self, X, Y, faulty_x, faulty_y, significance_level=0.1):
+    def __init__(self, X, Y, faulty_x, faulty_y, significance_level=0.05):
         super().__init__(X, Y, faulty_x, faulty_y, significance_level) 
         self.both_directions = False
 
@@ -139,5 +139,18 @@ class SI_ICP_F_Test(CausalDiscoveryInterventional):
     def run(self):
         p_value, self.model_null = self._one_direction(self.X, self.Y, self.faulty_x, self.faulty_y)
         p_value_alt, self.model_alt =  self._one_direction(self.Y, self.X, self.faulty_y, self.faulty_x)
+
+        return p_value > self.significance_level, p_value, p_value_alt
+
+class SI_ICP_F_Test_Weighted_Residual(SI_ICP_F_Test):
+    def __init__(self, X, Y, faulty_x, faulty_y, significance_level=0.05):
+        super().__init__(X, Y, faulty_x, faulty_y, significance_level)
+
+    def run(self):
+        xs = np.append(self.X, [self.faulty_x] * (len(self.X) // 10)).reshape(-1, 1)
+        ys = np.append(self.Y, [self.faulty_y] * (len(self.Y) // 10)).reshape(-1, 1)
+
+        p_value, self.model_null = self._one_direction(xs, ys, self.faulty_x, self.faulty_y)
+        p_value_alt, self.model_alt = self._one_direction(ys, xs, self.faulty_y, self.faulty_x)
 
         return p_value > self.significance_level, p_value, p_value_alt
